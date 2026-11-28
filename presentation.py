@@ -89,15 +89,20 @@ class Presentation:
             self.completed = False
             self.revision += 1
 
-    def start(self):
+    def chapter_part(self, index):
+        if type(index) is not int or not 0 <= index < len(self.chapters):
+            raise ValueError('Choose a chapter in this presentation.')
+        return next(i for i, part in enumerate(self.parts) if index <= part['chapter_end'])
+
+    def start(self, chapter_index=0):
         with self.lock:
             if self.language != 'en':
                 raise ValueError('This Persian edition is for a human presenter. Use chapter preview and the full script; Persian avatar narration is not configured.')
             if self.busy or self.client.conversation_id:
                 raise ValueError('End the existing presentation before starting another.')
+            self.part_index = self.chapter_part(chapter_index)
+            self.index = chapter_index
             self.busy = True
-            self.part_index = 0
-            self.index = 0
             self.completed = False
             self.shutdown_reason = None
             self.tracker.clear()
@@ -145,7 +150,7 @@ class Presentation:
             with self.lock:
                 self.busy = False
 
-    def play(self, action):
+    def play(self, action, chapter_index=None):
         with self.lock:
             if self.busy or not self.client.conversation_id or not self.client.connected:
                 raise ValueError('Wait for the presentation connection before playing.')
@@ -155,6 +160,10 @@ class Presentation:
                 raise ValueError('Wait for the current chapter to finish, or end the presentation.')
             if action not in ('play','next','repeat'):
                 raise ValueError('Unknown presentation action.')
+            if chapter_index is not None:
+                if action != 'play' or self.chapter_part(chapter_index) != self.part_index:
+                    raise ValueError('Start a new session to play another part.')
+                self.index = chapter_index
             if action == 'next':
                 if not self.completed or self.index >= self.parts[self.part_index]['chapter_end']:
                     raise ValueError('There is no completed chapter to advance from.')
@@ -244,8 +253,16 @@ def create_presentation_blueprint(presentation=None):
                 except (ValueError, TypeError, KeyError, AttributeError) as error:
                     return jsonify(error=str(error)), 400
                 return jsonify(ok=True)
-            if action == 'start':
-                return jsonify(conversation=session.start())
+            if action == 'start' or (action == 'play' and request.data):
+                data = request.get_json(silent=True) if request.data else {}
+                if not isinstance(data, dict):
+                    return jsonify(error='Supply a chapter selection object.'), 400
+                if action == 'start':
+                    return jsonify(conversation=session.start(data.get('chapter_index', 0)))
+                if type(data.get('chapter_index')) is not int:
+                    return jsonify(error='Supply a chapter index.'), 400
+                session.play('play', data['chapter_index'])
+                return jsonify(ok=True)
             if action == 'next-part':
                 data = request.get_json(silent=True)
                 if not isinstance(data, dict):

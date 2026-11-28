@@ -1,6 +1,7 @@
 const $ = id => document.getElementById(id);
 let frame = null, joined = false, busy = false, state = {}, online = false, scriptLoaded = false;
 let scriptRevision = null, visualKey = null, previewIndex = 0;
+let selectedLiveChapter = null;
 let showcase = false;
 function setShowcase(enabled) {
     showcase = enabled;
@@ -20,7 +21,7 @@ async function api(action, method = 'POST', body = null) {
     return data;
 }
 function controls() {
-    $('preview-chapter').disabled = busy || state.active || state.busy;
+    $('preview-chapter').disabled = busy || state.busy || (state.active && (!joined || !online || !!state.shutdown_reason));
     $('profile-upload').disabled = busy || state.active || state.busy;
     $('reset-source').disabled = busy || state.active || state.busy;
     $('amethyst-source').disabled = busy || state.active || state.busy;
@@ -37,11 +38,15 @@ function controls() {
     const ready = online && joined && state.active && state.connected && !state.shutdown_reason && state.remaining_seconds > 0 && !busy && !state.busy && !state.pending;
     $('play').disabled = !ready;
     $('repeat').disabled = !ready;
+    $('resume-chapter').hidden = !state.active || selectedLiveChapter === null;
+    $('resume-chapter').disabled = $('preview-chapter').disabled;
+
     const boundary = state.has_next_part && state.index === state.part_end_index;
     $('next').textContent = boundary ? `Continue to Part ${state.part_index+2} →` : 'Next chapter →';
     $('next').disabled = !ready || !state.completed || (!boundary && state.index >= state.chapters.length-1);
 }
 function render(data) {
+    if (state.session_id !== data.session_id || !data.active) selectedLiveChapter = null;
     state = data; online = true;
     const language = data.language === 'fa' ? 'fa' : 'en';
     for (const id of ['chapter-visual', 'chapter-title', 'script', 'full-script', 'chapters', 'preview-chapter', 'visual-source']) {
@@ -68,7 +73,8 @@ function render(data) {
         scriptLoaded = true;
     }
     const displayIndex = data.active ? data.index : previewIndex;
-    $('preview-chapter').value = String(displayIndex);
+    if (data.active) previewIndex = data.index;
+    $('preview-chapter').value = String(selectedLiveChapter ?? displayIndex);
     [...$('chapters').children].forEach((li,i) => i === displayIndex ? li.setAttribute('aria-current','step') : li.removeAttribute('aria-current'));
     $('chapter-title').textContent = data.chapters[displayIndex].title;
     $('script').textContent = data.chapters[displayIndex].text;
@@ -101,7 +107,10 @@ function render(data) {
     controls();
 }
 $('preview-chapter').addEventListener('change', () => {
-    previewIndex = Number($('preview-chapter').value); render(state);
+    const index = Number($('preview-chapter').value);
+    if (state.active) selectedLiveChapter = index === state.index ? null : index;
+    else previewIndex = index;
+    render(state);
 });
 function renderVisual(chart) {
     const container = $('chapter-visual'); container.replaceChildren();
@@ -304,7 +313,10 @@ async function run(action) {
     if (busy) return false;
     busy = true; notice(); controls();
     try { await action(); return true; } catch (error) { notice(error.message); return false; }
-    finally { busy = false; await refresh(); }
+    finally {
+        try { await refresh(); }
+        finally { busy = false; controls(); }
+    }
 }
 async function end() {
     await api('end');
@@ -312,12 +324,25 @@ async function end() {
     if (frame) { await frame.destroy(); frame = null; }
     $('placeholder').hidden = false;
 }
-async function start() {
+async function start(chapterIndex = previewIndex) {
     if (!window.DailyIframe) throw new Error('Video player unavailable. Check your internet connection and reload.');
-    const data = await api('start');
+    const data = await api('start', 'POST', {chapter_index:chapterIndex});
     await joinConversation(data);
     await api('play');
 }
+$('resume-chapter').addEventListener('click', () => run(async () => {
+    const index = selectedLiveChapter;
+    if (index === null) return;
+    const part = state.parts[state.part_index];
+    if (!state.pending && index >= part.chapter_start && index <= part.chapter_end) {
+        await api('play', 'POST', {chapter_index:index});
+    } else {
+        await end();
+        previewIndex = index;
+        await start(index);
+    }
+    selectedLiveChapter = null;
+}));
 async function joinConversation(data) {
     await refresh();
     const player = new window.PresentationPlayer($('video-container'), $('placeholder'), notice);
@@ -375,7 +400,7 @@ document.querySelectorAll('a[href="/"]').forEach(link=>link.addEventListener('cl
 window.addEventListener('beforeunload',event=>{if(state.active){event.preventDefault();event.returnValue='';}});
 async function poll() {
     await refresh();
-    if (online && joined && !busy && !state.busy && !state.shutdown_reason && state.connected && state.completed && !state.pending && $('autoplay').checked) {
+    if (online && joined && !busy && !state.busy && !state.shutdown_reason && state.connected && state.completed && !state.pending && selectedLiveChapter === null && $('autoplay').checked) {
         if (state.index < state.chapters.length-1) {
             // A failed handoff must stop automatic requests, not create retry loops.
             if (!await run(()=>next(true))) $('autoplay').checked = false;

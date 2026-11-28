@@ -101,6 +101,33 @@ test('preview follows chapter selection, distinguishes zero from missing, and li
     assert.equal(f.get('profile-upload').disabled,true);
 });
 
+test('selected chapter survives live polling until the presenter resumes', async()=>{
+    const f=fixture();
+    const live={...state, active:true, connected:true, completed:true, parts:[{chapter_start:0,chapter_end:1}],part_index:0};
+    f.run(`joined=true; render(${JSON.stringify(live)}); var calls=[];
+        refresh=async()=>render(state); api=async(...args)=>calls.push(args);`);
+    assert.equal(f.get('preview-chapter').disabled,false);
+    f.get('preview-chapter').value='1'; f.get('preview-chapter').handlers.change();
+    f.get('autoplay').checked=true;
+    await f.run('poll()');
+    assert.equal(f.run('calls.length'),0);
+    assert.equal(f.get('preview-chapter').value,'1');
+    await f.get('resume-chapter').handlers.click();
+    assert.deepEqual(JSON.parse(f.run('JSON.stringify(calls)')), [['play','POST',{chapter_index:1}]]);
+});
+
+test('resuming during speech closes the room and starts at the selected chapter', async()=>{
+    const f=fixture();
+    const live={...state,active:true,connected:true,pending:true,parts:[{chapter_start:0,chapter_end:1}],part_index:0};
+    f.run(`joined=true; render(${JSON.stringify(live)}); var calls=[]; window.DailyIframe={};
+        refresh=async()=>{}; api=async(...args)=>{calls.push(args);return {};};
+        joinConversation=async()=>calls.push(['join']);`);
+    f.get('preview-chapter').value='1'; f.get('preview-chapter').handlers.change();
+    await f.get('resume-chapter').handlers.click();
+    assert.deepEqual(JSON.parse(f.run('JSON.stringify(calls)')),
+        [['end'],['start','POST',{chapter_index:1}],['join'],['play']]);
+});
+
 test('changing source replaces script and charts without duplicate chapters',()=>{
     const f=fixture(); f.run(`render(${JSON.stringify(state)})`);
     const updated={...state,revision:1,chapters:[{title:'New profile',text:'New speech',visual:'overview'}]};

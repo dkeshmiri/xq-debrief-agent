@@ -163,6 +163,24 @@ class PresentationPartsTests(unittest.TestCase):
         self.session.configure(one)
         self.assertEqual(self.session.status()['part_count'],1)
 
+    def test_resume_in_later_part_and_seek_within_its_room(self):
+        for index in (-1, 3, True, '1'):
+            with self.assertRaises(ValueError):
+                self.session.start(index)
+        self.assertFalse(self.provider.calls)
+        self.session.start(2)
+        self.assertEqual((self.session.part_index, self.session.index), (1, 2))
+        self.session.play('play')
+        self.assertEqual(self.provider.calls[-1], ('speak', 'Exact text 2'))
+        with self.assertRaises(ValueError):
+            self.session.play('play', 1)
+        self.complete()
+        with self.assertRaises(ValueError):
+            self.session.play('play', 0)
+        self.session.play('play', 1)
+        self.assertEqual(self.provider.calls[-1], ('speak', 'Exact text 1'))
+        self.assertEqual(self.provider.counter, 1)
+
     def test_invalid_parts_are_rejected_atomically(self):
         for parts in ([],{},[dict(title='Gap',chapter_start=1,chapter_end=2)],
                       [dict(title='Overlap',chapter_start=0,chapter_end=1),dict(title='B',chapter_start=1,chapter_end=2)],
